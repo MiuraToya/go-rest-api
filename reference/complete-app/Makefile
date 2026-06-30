@@ -6,7 +6,7 @@ run:
 	go run ./cmd/api
 
 fmt:
-	gofmt -w ./cmd ./internal ./integration
+	gofmt -w ./cmd ./internal
 
 test: test-unit test-integration
 

@@ -61,20 +61,13 @@ func (m *Manager) Get(ctx context.Context, id int64) (Task, error) {
 }
 
 func (m *Manager) Create(ctx context.Context, input CreateInput) (Task, error) {
-	now := m.now().UTC()
-	newTask := Task{
-		Title:       normalizeTitle(input.Title),
-		Description: normalizeDescription(input.Description),
-		Status:      StatusTodo,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
+	task := newTask(input, m.now())
 
-	if err := newTask.Validate(); err != nil {
+	if err := task.Validate(); err != nil {
 		return Task{}, err
 	}
 
-	createdTask, err := m.repo.Create(ctx, newTask)
+	createdTask, err := m.repo.Create(ctx, task)
 	if err != nil {
 		return Task{}, fmt.Errorf("create task: %w", err)
 	}

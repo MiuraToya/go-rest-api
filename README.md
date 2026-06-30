@@ -4,7 +4,9 @@
 進め方は「テストを先に書く」TDD ベースです。
 
 - 教材: `docs/`
-- あなたが実装する場所: `cmd/`, `internal/`, `integration/`
+- あなたが実装する場所: `cmd/`, `internal/`
+- Unit Test の置き場所: テスト対象 package の隣の `*_test.go`
+- Integration Test の置き場所: 対象境界に近い package の隣の `*_integration_test.go`
 - 完成版の参照実装: `reference/complete-app/`
 
 ## 進め方
@@ -16,13 +18,13 @@
 ## 学習用ワークスペース
 
 今は次のディレクトリだけ置いてあります。
+Go では Python の `tests/unit` のように UT を集約せず、基本は対象コードの隣に `*_test.go` を置きます。
 
 - `cmd/api/`
 - `internal/config/`
-- `internal/api/`
-- `internal/task/`
+- `internal/api/` と `internal/api/*_test.go`
+- `internal/task/` と `internal/task/*_test.go`
 - `internal/store/sqlite/`
-- `integration/`
 
 ここに自分のコードを書いていってください。
 

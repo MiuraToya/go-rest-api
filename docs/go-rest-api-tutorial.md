@@ -45,8 +45,25 @@ docs/                   <- 教材
 reference/complete-app/ <- 完成版
 cmd/                    <- あなたが実装する場所
 internal/               <- あなたが実装する場所
-integration/            <- あなたが実装する場所
 ```
+
+テストは Python の `tests/unit` のように 1 箇所へ集約しません。
+Go では package 単位で `go test` が動くため、Unit Test は基本的にテスト対象コードの隣に置きます。
+
+```text
+internal/task/
+  task.go
+  task_test.go
+  service.go
+  service_test.go
+
+internal/api/
+  handler.go
+  handler_test.go
+```
+
+SQLite や HTTP サーバーまでつなぐ Integration Test は、対象境界に近い package の隣へ `*_integration_test.go` として置きます。
+この教材では API 全体を外側から叩くので、`internal/api/api_integration_test.go` に置きます。
 
 困ったときだけ `reference/complete-app/` を見てください。
 最初から答えを見る前提にすると、文法と設計が頭に残りにくいです。
@@ -130,18 +147,36 @@ import "github.com/yourname/go-rest-api/internal/task"
 - `internal/task` などを import するときの基準パスが決まらない
 - `go mod tidy` で何を依存として管理するか決められない
 
-### 3-4. ディレクトリを確認する
+### 3-4. ディレクトリとテスト配置を確認する
 
 すでに空ディレクトリは置いてあります。最終的にこうなれば OK です。
 
 ```text
 cmd/api/main.go
 internal/config/config.go
-internal/api/
-internal/task/
+internal/api/handler.go
+internal/api/handler_test.go
+internal/task/task.go
+internal/task/task_test.go
+internal/task/service.go
+internal/task/service_test.go
 internal/store/sqlite/
-integration/
+internal/api/api_integration_test.go
 ```
+
+この教材では、Go の標準的な package 単位のテスト配置を前提にします。
+
+- `internal/task/task_test.go`
+  - `internal/task/task.go` の domain logic を確認する Unit Test
+- `internal/task/service_test.go`
+  - `internal/task/service.go` の service logic を確認する Unit Test
+- `internal/api/handler_test.go`
+  - `internal/api/handler.go` の HTTP 入出力変換を確認する Unit Test
+- `internal/api/api_integration_test.go`
+  - HTTP から SQLite までつなぐ Integration Test
+
+つまり `tests/unit/` は作りません。
+対象 package に近い場所へ置くことで、`go test ./internal/task` のように変更箇所だけ素早く回せます。
 
 ### 3-5. 依存関係を解決する
 
@@ -256,22 +291,131 @@ for rows.Next() {
 - `if err != nil` は最頻出
 - Go には `while` がなく、繰り返しは `for` に統一
 
+`switch status { ... }` は、`status` と各 `case` の値を比較します。
+
+```go
+switch status {
+case StatusTodo:
+	return nil
+default:
+	return ErrInvalidTask
+}
+```
+
+これは感覚としては次と同じです。
+
+```go
+if status == StatusTodo {
+	return nil
+}
+return ErrInvalidTask
+```
+
+一方で、条件式をそのまま `case` に書きたい場合は、`switch` の後ろを空にします。
+
+```go
+switch {
+case status == StatusTodo:
+	return nil
+case status == StatusDone:
+	return nil
+default:
+	return ErrInvalidTask
+}
+```
+
+この教材では、`Status` の値が許可されたものか確認するときに `switch status` を使います。
+
 ### 4-7. slice と map
+
+`slice` は「長さを後から増やせる配列」です。
+Go で一覧データを扱うときは、固定長の array より slice を使うことが多いです。
 
 ```go
 var tasks []Task
 tasks = append(tasks, task)
+```
 
+上のコードはこう読みます。
+
+- `var tasks []Task` は「`Task` を複数入れられる slice を用意する」
+- `append(tasks, task)` は「既存の `tasks` に `task` を追加した新しい slice を返す」
+- `tasks = ...` は「追加後の slice を `tasks` に入れ直す」
+
+`append` は元の変数を必ず直接変更する関数ではありません。
+そのため、Go では基本的に戻り値を受け直します。
+
+```go
+tasks = append(tasks, task)
+```
+
+この教材では、`GET /tasks` のレスポンスや repository の `List` 結果として `[]Task` が出てきます。
+
+```go
+func (m *Manager) List(ctx context.Context, filter Filter) ([]Task, error)
+```
+
+`[]Task` は「`Task` の一覧を返す」という意味です。
+
+`map` は「キーから値を取り出す表」です。
+Python の `dict` にかなり近いです。
+
+```go
 codes := map[string]int{"ok": 200}
 ```
 
-- `[]Task` は slice
-- `append` で追加
-- map は Python の dict に近い
+これは「`string` のキーから `int` の値を取り出す map」です。
+
+- `map[string]int` は「キーが `string`、値が `int`」
+- `"ok"` はキー
+- `200` は値
+
+値を取り出すときはこう書きます。
+
+```go
+statusCode := codes["ok"]
+```
+
+存在しないキーを読んでも、Go では例外になりません。
+値の型の zero value が返ります。
+
+```go
+missing := codes["not_found"] // 0
+```
+
+存在確認もしたい場合は、2 つ目の戻り値を受け取ります。
+
+```go
+statusCode, ok := codes["ok"]
+if !ok {
+	return errors.New("status code not found")
+}
+```
+
+- `statusCode` は取り出した値
+- `ok` はキーが存在したかどうか
+
+この教材では、主に slice は `Task` 一覧、map はテストや JSON まわりの補助データで出てきます。
 
 ### 4-8. pointer
 
 今回の教材では `PATCH` の未指定表現に使います。
+
+pointer は「値そのもの」ではなく「値が置かれている場所」を持つ型です。
+最初は次の 2 記号だけ押さえれば十分です。
+
+- `&x` は「`x` の場所を取る」
+- `*p` は「`p` が指している先の値を読む、または書く」
+
+```go
+title := "buy milk"
+titlePointer := &title
+
+fmt.Println(*titlePointer) // "buy milk"
+```
+
+`title` は普通の `string` です。
+`&title` は `string` を指す pointer なので、型は `*string` になります。
 
 ```go
 type UpdateInput struct {
@@ -280,8 +424,25 @@ type UpdateInput struct {
 }
 ```
 
-- `nil` なら未指定
-- 値があれば更新意思あり
+この `*string` と `*Status` は、`PATCH` でとても重要です。
+`PATCH` では「フィールドを送っていない」と「空文字に更新したい」を区別したいからです。
+
+```json
+{}
+```
+
+これは `Title == nil` です。
+つまり「title は未指定なので変更しない」と読めます。
+
+```json
+{"title": ""}
+```
+
+これは `Title != nil` で、`*Title == ""` です。
+つまり「title を空文字に更新したい」と読めます。
+
+もし `Title string` にしてしまうと、未指定でも空文字でも Go 側では `""` になり、区別できません。
+この教材で pointer を使う一番大きな理由はここです。
 
 ### 4-9. `error`
 
@@ -297,6 +458,30 @@ if err != nil {
 - 複数戻り値を多用する
 - `%w` で元の error を包める
 
+Go では、失敗する可能性がある関数はだいたい最後に `error` を返します。
+
+```go
+value, err := doSomething()
+if err != nil {
+	return err
+}
+```
+
+この形は頻出です。
+`err != nil` は「エラーが起きたか」を確認しています。
+`nil` は「エラーなし」です。
+
+`fmt.Errorf("parse id: %w", err)` の `%w` は、元の error を失わずに文脈を足すために使います。
+
+```go
+return 0, fmt.Errorf("parse id: %w", err)
+```
+
+これにより、呼び出し元は「ID の parse に失敗した」という文脈を読めます。
+同時に、元の error も `errors.Is` や `errors.As` で調べられます。
+
+この教材では、handler で HTTP status に変換するために、service や repository から返る error を見ます。
+
 ### 4-10. `defer`
 
 ```go
@@ -309,6 +494,23 @@ defer rows.Close()
 
 Python の `with` 文に近い場面があります。
 
+`defer` は「今の関数が終わる直前に実行する処理」を予約します。
+DB の `rows.Close()` や HTTP response body の `Close()` のように、後片付けを忘れたくない場面で使います。
+
+```go
+file, err := os.Open("data.txt")
+if err != nil {
+	return err
+}
+defer file.Close()
+```
+
+この書き方にすると、途中で `return` しても `file.Close()` が呼ばれます。
+Go では `try/finally` の代わりに `defer` を使う場面が多いです。
+
+注意点として、`defer` は成功して resource を取れた後に書きます。
+上の DB 例でも、`err != nil` を確認してから `defer rows.Close()` しています。
+
 ### 4-11. `context.Context`
 
 ```go
@@ -318,6 +520,30 @@ func (m *Manager) List(ctx context.Context, filter Filter) ([]Task, error)
 - ほぼ慣習として第一引数
 - HTTP から DB まで渡す
 - timeout / cancel を伝播する
+
+`context.Context` は、リクエストの締切やキャンセルを下の層へ伝えるための値です。
+ビジネスデータそのものではなく、「この処理をいつまで続けてよいか」という制御情報を持ちます。
+
+REST API では、HTTP request がキャンセルされたら DB query も止めたいです。
+そのため、handler で受け取った context を service、repository へ渡していきます。
+
+```go
+func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
+	tasks, err := h.service.List(r.Context(), filter)
+	...
+}
+```
+
+service 側では、第一引数として受け取ります。
+
+```go
+func (m *Manager) List(ctx context.Context, filter Filter) ([]Task, error) {
+	return m.repository.List(ctx, filter)
+}
+```
+
+最初は「HTTP から DB まで同じ `ctx` を渡す」と覚えれば十分です。
+`context.Background()` は、テストや `main.go` の起点で使うことがあります。
 
 ### 4-12. goroutine
 
@@ -330,6 +556,26 @@ go func() {
 - `go` を付けると並行実行
 - 最初は乱用しない方がよい
 
+goroutine は、関数を別の流れで同時に動かす仕組みです。
+普通の関数呼び出しは、終わるまで次の行に進みません。
+
+```go
+server.ListenAndServe()
+fmt.Println("server stopped")
+```
+
+この場合、server が動いている間は次の行に進みません。
+一方で `go` を付けると、server 起動を別の goroutine に任せて、呼び出し元は次の処理へ進めます。
+
+```go
+go func() {
+	serverErrors <- server.ListenAndServe()
+}()
+```
+
+この教材では、`main.go` で HTTP server を動かしながら終了シグナルも待つために使います。
+CRUD の通常処理では、まず goroutine を自分で増やさなくて構いません。
+
 ### 4-13. zero value
 
 Go の変数にはデフォルト値があります。
@@ -339,6 +585,39 @@ Go の変数にはデフォルト値があります。
 - `bool` は `false`
 - pointer は `nil`
 
+zero value は、明示的に初期値を入れなかったときの値です。
+
+```go
+var count int
+var title string
+var titlePointer *string
+```
+
+この時点で値はこうなります。
+
+- `count` は `0`
+- `title` は `""`
+- `titlePointer` は `nil`
+
+Go では zero value を前提にしたコードが多いです。
+たとえば `var tasks []Task` はまだ要素がない slice ですが、`append` できます。
+
+```go
+var tasks []Task
+tasks = append(tasks, Task{Title: "buy milk"})
+```
+
+一方で、pointer の zero value は `nil` なので、指している先を読む前に確認が必要です。
+
+```go
+if input.Title != nil {
+	title := *input.Title
+	...
+}
+```
+
+この教材では、`UpdateInput` の `nil` 判定と、`Filter` の limit 既定値処理で zero value の考え方が出てきます。
+
 ## 5. この教材の進め方は TDD
 
 このチュートリアルでは、常に次の順で進めます。
@@ -346,6 +625,24 @@ Go の変数にはデフォルト値があります。
 1. `Red`
 2. `Green`
 3. `Refactor`
+
+この 3 つは「作業の気分」ではなく、今やっていることを分けるためのルールです。
+
+- `Red` は「まだ存在しない振る舞いを、先にテストで表現する」
+- `Green` は「そのテストを通すためだけに、最小限の実装を書く」
+- `Refactor` は「テストが通った状態を保ったまま、名前や構造を整える」
+
+Go の学習初期は、`Red` が compile error になることがよくあります。
+これは失敗ではなく、「まだ必要な型や関数がない」という状態をテストが教えてくれているだけです。
+
+たとえば、先に次のようなテストを書いたとします。
+
+```go
+task := newTask(CreateInput{Title: "buy milk"}, fixedNow)
+```
+
+この時点で `newTask` や `CreateInput` が未定義なら、当然 compile error になります。
+次の `Green` では、まず compile error を 1 つずつ消し、最後に assertion が通るところまで実装します。
 
 ### 5-1. `Red`
 
@@ -385,17 +682,49 @@ Python だと実装しながら同時に整えたくなりがちですが、TDD 
 テスト戦略はテストピラミッドです。
 
 - Unit Test
-  - service と handler を速く回す
+  - 対象 package の隣に `*_test.go` を置く
+  - domain、service、handler を速く回す
 - Integration Test
+  - 対象境界に近い package の隣に `*_integration_test.go` として置く
   - SQLite をつないで HTTP から DB まで確認する
 
 理由は、学習対象が Go 文法と設計の基礎だからです。
 まず UT で責務ごとのフィードバックを早く回し、結合不整合だけ IT で押さえる形が最も学びやすいです。
 
+この教材では `tests/unit/` やトップレベルの `integration/` のような集約ディレクトリは使いません。
+Go のテストは package 単位で実行されるため、テストは対象 package の近くに置く方が import path、未公開関数の扱い、実行範囲が分かりやすくなります。
+
 ## 6. TDD で実装する順番
 
 ここからは、実際にどう進めるかをイテレーション単位で書きます。
 基本は 1 イテレーションごとに `go test` を回してください。
+
+この章は、次のハンズオン形式で進める想定です。
+
+1. まず「課題」を読む
+2. 指定されたファイルに、自分でコードを書く
+3. 指定された `go test` を実行して失敗または成功を見る
+4. 詰まったら「回答例」を開く
+5. 回答例を写すだけで終わらず、自分のコードとの差分を確認する
+
+回答例は `<details>` で折りたたんでいます。
+GitHub や対応エディタでは、クリックすると開けます。
+先に開くと写経になりやすいので、まずは 10 分だけ自分で書いてください。
+
+Unit Test は、基本的に対象関数の戻り値と error で観測できる振る舞いを確認します。
+stub や fake repository は DB を置き換えるために使いますが、不要に「repository に何を渡したか」へ寄せると実装詳細に依存しやすくなります。
+ただし、「不正入力なら保存しない」のように副作用を起こさないこと自体が仕様の場合は、repository が呼ばれないことを確認して構いません。
+
+各イテレーションは、次の順で読むと迷いにくいです。
+
+1. 「最初に書くテスト」で、今回固定したい振る舞いを確認する
+2. テストを書いて、compile error または test failure を見る
+3. 「Green で実装する場所」に、通すための最小コードを書く
+4. テストが通ったら、重複や名前だけを整える
+5. 次のイテレーションへ進む
+
+まだ全体像が見えない段階で、完成版と同じ構造を一気に作ろうとしなくて構いません。
+この教材では、必要になった型、関数、interface をその都度足していきます。
 
 ### 6-1. イテレーション 0: 土台を作る
 
@@ -416,50 +745,191 @@ Python だと実装しながら同時に整えたくなりがちですが、TDD 
 
 ### 6-2. イテレーション 1: `Task` の作成ルールを UT で決める
 
-最初に書くテスト:
+このイテレーションのゴールは、HTTP、DB、repository、service をまだ考えずに、「入力から新しい `Task` を作る」という純粋なビジネスロジックを unit test で固定することです。
 
-- `internal/task/service_test.go`
-- 振る舞い:
-  - 有効な入力なら task を作成できる
-  - title の前後空白が除去される
-  - status が `todo` で初期化される
+ここで repository を出す必要はありません。
+保存はまだ扱わず、`CreateInput` と時刻から `Task` を組み立てる関数だけをテストします。
 
-まず書くべきテスト名の例:
+今回固定する振る舞い:
+
+- title の前後空白が除去される
+- description の前後空白が除去される
+- status が `todo` で初期化される
+- 作成前なので ID は zero value の `0`
+- `CreatedAt` と `UpdatedAt` に指定した時刻が入る
+
+#### 6-2-1. 課題: まず domain のテストを書く
+
+作成するファイル:
+
+- `internal/task/task_test.go`
+
+まず次のテストを自分で書いてください。
+この時点で compile error になって構いません。
+まだ `newTask`, `CreateInput`, `StatusTodo` などを作っていないからです。
 
 ```go
-func TestCreateTask_ValidInput_ReturnsCreatedTask(t *testing.T)
+func TestNewTask_CreateInput_ReturnsNormalizedTodoTask(t *testing.T)
 ```
 
-この時点では compile error でも大丈夫です。
-`Task`, `CreateInput`, `Manager`, `Repository` がまだ無いからです。
+テストで確認すること:
 
-最初に service から始める理由:
+- `CreateInput{Title: "  Write Go tutorial  "}` を渡す
+- 戻り値の `Title` が `"Write Go tutorial"` になっている
+- 戻り値の `Description` が `"Cover structs and interfaces"` になっている
+- 戻り値の `Status` が `StatusTodo` になっている
+- 戻り値の `ID` が `0` のままになっている
+- 戻り値の `CreatedAt` と `UpdatedAt` が指定した時刻になっている
 
-- domain ルールが一番変わりやすく、一番先に固定したいから
-- HTTP や DB をまだ考えなくてよいので、Go の基本文法に集中できるから
-- Python 経験者でも「入力を受けて値を返す」層は理解しやすいから
+テストを書いたら実行します。
 
-`Green` で実装する場所:
+```bash
+go test ./internal/task
+```
+
+最初は compile error で問題ありません。
+ここでの `Red` は「まだ必要な型や関数がない」と確認する段階です。
+
+<details>
+<summary>回答例: task_test.go</summary>
+
+```go
+package task
+
+import (
+	"testing"
+	"time"
+)
+
+func TestNewTask_CreateInput_ReturnsNormalizedTodoTask(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 7, 1, 2, 3, 0, time.FixedZone("JST", 9*60*60))
+
+	task := newTask(CreateInput{
+		Title:       "  Write Go tutorial  ",
+		Description: "  Cover structs and interfaces  ",
+	}, fixedNow)
+
+	expectedTime := fixedNow.UTC()
+	if task.ID != 0 {
+		t.Fatalf("expected zero ID before persistence, got %d", task.ID)
+	}
+	if task.Title != "Write Go tutorial" {
+		t.Fatalf("expected trimmed title, got %q", task.Title)
+	}
+	if task.Description != "Cover structs and interfaces" {
+		t.Fatalf("expected trimmed description, got %q", task.Description)
+	}
+	if task.Status != StatusTodo {
+		t.Fatalf("expected default status %q, got %q", StatusTodo, task.Status)
+	}
+	if !task.CreatedAt.Equal(expectedTime) {
+		t.Fatalf("expected CreatedAt %v, got %v", expectedTime, task.CreatedAt)
+	}
+	if !task.UpdatedAt.Equal(expectedTime) {
+		t.Fatalf("expected UpdatedAt %v, got %v", expectedTime, task.UpdatedAt)
+	}
+}
+```
+
+</details>
+
+#### 6-2-2. 課題: compile error を消す domain 実装を書く
+
+作成するファイル:
 
 - `internal/task/task.go`
-- `internal/task/service.go`
 
-ここで学ぶこと:
+まずはテストを通すために必要な型と関数だけ作ります。
 
-- `struct`
-- `interface`
-- method
-- `time.Time`
-- `context.Context`
+`internal/task/task.go` に必要なもの:
 
-この段階では repository は stub で十分です。
-実 DB をつなぐのはまだ早く、今は「Task をどう作るべきか」という業務ルールだけを固定するのが目的です。
+- `Status`
+- `StatusTodo`
+- `Task`
+- `CreateInput`
+- `newTask`
+- `normalizeTitle`
+- `normalizeDescription`
+
+この段階では `Repository`, `Manager`, `Service`, `Create` method はまだ不要です。
+保存やユースケースの配線が必要になったタイミングで足します。
+
+実装したらもう一度実行します。
+
+```bash
+go test ./internal/task
+```
+
+<details>
+<summary>回答例: task.go</summary>
+
+```go
+package task
+
+import (
+	"strings"
+	"time"
+)
+
+type Status string
+
+const (
+	StatusTodo Status = "todo"
+)
+
+type Task struct {
+	ID          int64
+	Title       string
+	Description string
+	Status      Status
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type CreateInput struct {
+	Title       string
+	Description string
+}
+
+func newTask(input CreateInput, now time.Time) Task {
+	return Task{
+		Title:       normalizeTitle(input.Title),
+		Description: normalizeDescription(input.Description),
+		Status:      StatusTodo,
+		CreatedAt:   now.UTC(),
+		UpdatedAt:   now.UTC(),
+	}
+}
+
+func normalizeTitle(title string) string {
+	return strings.TrimSpace(title)
+}
+
+func normalizeDescription(description string) string {
+	return strings.TrimSpace(description)
+}
+```
+
+</details>
+
+#### 6-2-3. このイテレーションで見てほしいこと
+
+この段階のテスト対象は、repository を使う service ではありません。
+入力を受け取り、正規化し、初期値を入れて `Task` を返すだけの domain 関数です。
+
+- `newTask` は DB に保存しない
+- `newTask` は ID を発行しない
+- `newTask` は `error` を返さない
+- `newTask` は入力と時刻だけで結果が決まる
+- だから stub や mock が不要
+
+最初はこのような純粋な関数からテストします。
+service は、後で repository へ保存する必要が出たときに追加します。
 
 完成版の参照:
 
 - [internal/task/task.go](../reference/complete-app/internal/task/task.go)
-- [internal/task/service.go](../reference/complete-app/internal/task/service.go)
-- [internal/task/service_test.go](../reference/complete-app/internal/task/service_test.go)
+- [internal/task/task_test.go](../reference/complete-app/internal/task/task_test.go)
 
 ### 6-3. イテレーション 2: validation を UT で足す
 
@@ -472,8 +942,9 @@ func TestCreateTask_ValidInput_ReturnsCreatedTask(t *testing.T)
 おすすめのテスト名:
 
 ```go
-func TestUpdateTask_InvalidStatus_ReturnsValidationError(t *testing.T)
-func TestListTasks_EmptyLimit_UsesDefaultLimit(t *testing.T)
+func TestTaskValidate_EmptyTitle_ReturnsInvalidTask(t *testing.T)
+func TestStatusValidate_UnknownStatus_ReturnsInvalidTask(t *testing.T)
+func TestFilterNormalize_EmptyLimit_UsesDefaultLimit(t *testing.T)
 ```
 
 `Green` でやること:
@@ -481,17 +952,18 @@ func TestListTasks_EmptyLimit_UsesDefaultLimit(t *testing.T)
 - `ErrInvalidTask`
 - `Status.Validate()`
 - `Filter.Normalize()`
-- `validateID()`
+- `Task.Validate()`
 
 `Refactor` の観点:
 
-- validation を handler ではなく service / domain 側に寄せる
+- validation を handler ではなく domain 側に寄せる
 - 既定値ロジックを一箇所にまとめる
 
 この順番にする理由:
 
 - 作成成功系だけ先に通してから、失敗系を足した方が流れを追いやすい
 - いきなり正常系と異常系を全部入れると、Go の型と error 処理に慣れる前に情報量が増えすぎる
+- repository や service を使わなくても検証できるルールは、まず純粋な domain test にした方が失敗原因を狭くできる
 
 ### 6-4. イテレーション 3: handler の JSON 変換を UT で決める
 
@@ -573,7 +1045,7 @@ func TestListTasks_ValidQuery_ReturnsTasks(t *testing.T)
 
 最初に書くテスト:
 
-- `integration/api_integration_test.go`
+- `internal/api/api_integration_test.go`
 - 振る舞い:
   - `POST /tasks` で作成できる
   - `GET /tasks` で取得できる
@@ -607,7 +1079,7 @@ repository も DB 初期化もまだ無いからです。
 完成版の参照:
 
 - [internal/store/sqlite/task_repository.go](../reference/complete-app/internal/store/sqlite/task_repository.go)
-- [integration/api_integration_test.go](../reference/complete-app/integration/api_integration_test.go)
+- [internal/api/api_integration_test.go](../reference/complete-app/internal/api/api_integration_test.go)
 
 ### 6-7. イテレーション 6: 更新と削除を IT で広げる
 
@@ -707,9 +1179,10 @@ repository も DB 初期化もまだ無いからです。
 - HTTP server 起動
 - graceful shutdown
 
-### 7-5. `integration/`
+### 7-5. Integration Test
 
-ここには SQLite をつないだ IT を置きます。
+SQLite をつないだ IT は、トップレベルの `integration/` には置きません。
+この教材では HTTP router、service、repository、SQLite をまとめて接続する API 境界のテストなので、`internal/api/api_integration_test.go` に置きます。
 
 ## 8. 実行コマンド
 
@@ -808,11 +1281,12 @@ Go は並行処理が書きやすいですが、最初の CRUD 学習では増�
 
 完成版を読むなら次の順番がおすすめです。
 
-1. [internal/task/service_test.go](../reference/complete-app/internal/task/service_test.go)
-2. [internal/api/handler_test.go](../reference/complete-app/internal/api/handler_test.go)
-3. [integration/api_integration_test.go](../reference/complete-app/integration/api_integration_test.go)
-4. [internal/task/task.go](../reference/complete-app/internal/task/task.go)
-5. [internal/task/service.go](../reference/complete-app/internal/task/service.go)
-6. [internal/api/handler.go](../reference/complete-app/internal/api/handler.go)
-7. [internal/store/sqlite/task_repository.go](../reference/complete-app/internal/store/sqlite/task_repository.go)
-8. [cmd/api/main.go](../reference/complete-app/cmd/api/main.go)
+1. [internal/task/task_test.go](../reference/complete-app/internal/task/task_test.go)
+2. [internal/task/service_test.go](../reference/complete-app/internal/task/service_test.go)
+3. [internal/api/handler_test.go](../reference/complete-app/internal/api/handler_test.go)
+4. [internal/api/api_integration_test.go](../reference/complete-app/internal/api/api_integration_test.go)
+5. [internal/task/task.go](../reference/complete-app/internal/task/task.go)
+6. [internal/task/service.go](../reference/complete-app/internal/task/service.go)
+7. [internal/api/handler.go](../reference/complete-app/internal/api/handler.go)
+8. [internal/store/sqlite/task_repository.go](../reference/complete-app/internal/store/sqlite/task_repository.go)
+9. [cmd/api/main.go](../reference/complete-app/cmd/api/main.go)

@@ -51,6 +51,16 @@ type UpdateInput struct {
 	Status      *Status `json:"status"`
 }
 
+func newTask(input CreateInput, now time.Time) Task {
+	return Task{
+		Title:       normalizeTitle(input.Title),
+		Description: normalizeDescription(input.Description),
+		Status:      StatusTodo,
+		CreatedAt:   now.UTC(),
+		UpdatedAt:   now.UTC(),
+	}
+}
+
 func (s Status) Validate() error {
 	if _, ok := validStatuses[s]; ok {
 		return nil

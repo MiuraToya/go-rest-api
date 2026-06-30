@@ -1,6 +1,6 @@
 //go:build integration
 
-package integration
+package api_test
 
 import (
 	"bytes"
