@@ -29,7 +29,7 @@
 - `if`, `switch`, `for`, `defer`
 - pointer を使った「未指定」と「空文字」の区別
 - `context.Context`
-- 標準ライブラリの HTTP ルーティング
+- Gin を使った HTTP ルーティング
 - `database/sql` と SQLite
 - error wrapping
 - Unit Test / Integration Test
@@ -965,6 +965,198 @@ func TestFilterNormalize_EmptyLimit_UsesDefaultLimit(t *testing.T)
 - いきなり正常系と異常系を全部入れると、Go の型と error 処理に慣れる前に情報量が増えすぎる
 - repository や service を使わなくても検証できるルールは、まず純粋な domain test にした方が失敗原因を狭くできる
 
+<details>
+<summary>回答例: internal/task/task_test.go</summary>
+
+```go
+package task
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestNewTask_CreateInput_ReturnsNormalizedTodoTask(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 7, 1, 2, 3, 0, time.FixedZone("JST", 9*60*60))
+
+	task := newTask(CreateInput{
+		Title:       "  Write Go tutorial  ",
+		Description: "  Cover structs and interfaces  ",
+	}, fixedNow)
+
+	expectedTime := fixedNow.UTC()
+	if task.ID != 0 {
+		t.Fatalf("expected zero ID before persistence, got %d", task.ID)
+	}
+	if task.Title != "Write Go tutorial" {
+		t.Fatalf("expected trimmed title, got %q", task.Title)
+	}
+	if task.Description != "Cover structs and interfaces" {
+		t.Fatalf("expected trimmed description, got %q", task.Description)
+	}
+	if task.Status != StatusTodo {
+		t.Fatalf("expected default status %q, got %q", StatusTodo, task.Status)
+	}
+	if !task.CreatedAt.Equal(expectedTime) {
+		t.Fatalf("expected CreatedAt %v, got %v", expectedTime, task.CreatedAt)
+	}
+	if !task.UpdatedAt.Equal(expectedTime) {
+		t.Fatalf("expected UpdatedAt %v, got %v", expectedTime, task.UpdatedAt)
+	}
+}
+
+func TestTaskValidate_EmptyTitle_ReturnsInvalidTask(t *testing.T) {
+	task := Task{
+		Title:       "  ",
+		Description: "Cover structs and interfaces",
+		Status:      StatusTodo,
+	}
+
+	err := task.Validate()
+
+	if !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask, got %v", err)
+	}
+}
+
+func TestStatusValidate_UnknownStatus_ReturnsInvalidTask(t *testing.T) {
+	status := Status("blocked")
+
+	err := status.Validate()
+
+	if !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask, got %v", err)
+	}
+}
+
+func TestFilterNormalize_EmptyLimit_UsesDefaultLimit(t *testing.T) {
+	filter := Filter{}
+
+	normalized := filter.Normalize()
+
+	if normalized.Limit != 20 {
+		t.Fatalf("expected default limit 20, got %d", normalized.Limit)
+	}
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: internal/task/task.go</summary>
+
+```go
+package task
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var (
+	ErrTaskNotFound = errors.New("task not found")
+	ErrInvalidTask  = errors.New("invalid task")
+)
+
+type Status string
+
+const (
+	StatusTodo  Status = "todo"
+	StatusDoing Status = "doing"
+	StatusDone  Status = "done"
+)
+
+var validStatuses = map[Status]struct{}{
+	StatusTodo:  {},
+	StatusDoing: {},
+	StatusDone:  {},
+}
+
+type Task struct {
+	ID          int64     `json:"id"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	Status      Status    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type Filter struct {
+	Status *Status
+	Limit  int
+}
+
+type CreateInput struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+type UpdateInput struct {
+	Title       *string `json:"title"`
+	Description *string `json:"description"`
+	Status      *Status `json:"status"`
+}
+
+func newTask(input CreateInput, now time.Time) Task {
+	return Task{
+		Title:       normalizeTitle(input.Title),
+		Description: normalizeDescription(input.Description),
+		Status:      StatusTodo,
+		CreatedAt:   now.UTC(),
+		UpdatedAt:   now.UTC(),
+	}
+}
+
+func (s Status) Validate() error {
+	if _, ok := validStatuses[s]; ok {
+		return nil
+	}
+
+	return fmt.Errorf("%w: unknown status %q", ErrInvalidTask, s)
+}
+
+func (t Task) Validate() error {
+	switch {
+	case strings.TrimSpace(t.Title) == "":
+		return fmt.Errorf("%w: title is required", ErrInvalidTask)
+	case len([]rune(t.Title)) > 100:
+		return fmt.Errorf("%w: title must be 100 characters or fewer", ErrInvalidTask)
+	case len([]rune(t.Description)) > 500:
+		return fmt.Errorf("%w: description must be 500 characters or fewer", ErrInvalidTask)
+	}
+
+	if err := t.Status.Validate(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (f Filter) Normalize() Filter {
+	switch {
+	case f.Limit <= 0:
+		f.Limit = 20
+	case f.Limit > 100:
+		f.Limit = 100
+	}
+
+	return f
+}
+
+func normalizeTitle(title string) string {
+	return strings.TrimSpace(title)
+}
+
+func normalizeDescription(description string) string {
+	return strings.TrimSpace(description)
+}
+```
+
+</details>
+
 ### 6-4. イテレーション 3: handler の JSON 変換を UT で決める
 
 次は HTTP 層に入ります。
@@ -1004,6 +1196,551 @@ func TestListTasks_ValidQuery_ReturnsTasks(t *testing.T)
 - [internal/api/handler.go](../reference/complete-app/internal/api/handler.go)
 - [internal/api/handler_test.go](../reference/complete-app/internal/api/handler_test.go)
 
+<details>
+<summary>回答例: internal/task/service.go</summary>
+
+```go
+package task
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+type Repository interface {
+	List(ctx context.Context, filter Filter) ([]Task, error)
+	GetByID(ctx context.Context, id int64) (Task, error)
+	Create(ctx context.Context, value Task) (Task, error)
+	Update(ctx context.Context, value Task) (Task, error)
+	Delete(ctx context.Context, id int64) error
+}
+
+type Service interface {
+	List(ctx context.Context, filter Filter) ([]Task, error)
+	Get(ctx context.Context, id int64) (Task, error)
+	Create(ctx context.Context, input CreateInput) (Task, error)
+	Update(ctx context.Context, id int64, input UpdateInput) (Task, error)
+	Delete(ctx context.Context, id int64) error
+}
+
+type Manager struct {
+	repo Repository
+	now  func() time.Time
+}
+
+func NewService(repo Repository) *Manager {
+	return newService(repo, time.Now)
+}
+
+func newService(repo Repository, now func() time.Time) *Manager {
+	return &Manager{
+		repo: repo,
+		now:  now,
+	}
+}
+
+func (m *Manager) List(ctx context.Context, filter Filter) ([]Task, error) {
+	tasks, err := m.repo.List(ctx, filter.Normalize())
+	if err != nil {
+		return nil, fmt.Errorf("list tasks: %w", err)
+	}
+
+	return tasks, nil
+}
+
+func (m *Manager) Get(ctx context.Context, id int64) (Task, error) {
+	if err := validateID(id); err != nil {
+		return Task{}, err
+	}
+
+	task, err := m.repo.GetByID(ctx, id)
+	if err != nil {
+		return Task{}, fmt.Errorf("get task: %w", err)
+	}
+
+	return task, nil
+}
+
+func (m *Manager) Create(ctx context.Context, input CreateInput) (Task, error) {
+	task := newTask(input, m.now())
+
+	if err := task.Validate(); err != nil {
+		return Task{}, err
+	}
+
+	createdTask, err := m.repo.Create(ctx, task)
+	if err != nil {
+		return Task{}, fmt.Errorf("create task: %w", err)
+	}
+
+	return createdTask, nil
+}
+
+func (m *Manager) Update(ctx context.Context, id int64, input UpdateInput) (Task, error) {
+	if err := validateID(id); err != nil {
+		return Task{}, err
+	}
+
+	currentTask, err := m.repo.GetByID(ctx, id)
+	if err != nil {
+		return Task{}, fmt.Errorf("get task for update: %w", err)
+	}
+
+	if input.Title != nil {
+		currentTask.Title = normalizeTitle(*input.Title)
+	}
+
+	if input.Description != nil {
+		currentTask.Description = normalizeDescription(*input.Description)
+	}
+
+	if input.Status != nil {
+		currentTask.Status = *input.Status
+	}
+
+	currentTask.UpdatedAt = m.now().UTC()
+
+	if err := currentTask.Validate(); err != nil {
+		return Task{}, err
+	}
+
+	updatedTask, err := m.repo.Update(ctx, currentTask)
+	if err != nil {
+		return Task{}, fmt.Errorf("update task: %w", err)
+	}
+
+	return updatedTask, nil
+}
+
+func (m *Manager) Delete(ctx context.Context, id int64) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
+
+	if err := m.repo.Delete(ctx, id); err != nil {
+		return fmt.Errorf("delete task: %w", err)
+	}
+
+	return nil
+}
+
+func validateID(id int64) error {
+	if id <= 0 {
+		return fmt.Errorf("%w: id must be positive", ErrInvalidTask)
+	}
+
+	return nil
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: internal/task/service_test.go</summary>
+
+```go
+package task
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestUpdateTask_InvalidStatus_ReturnsValidationError(t *testing.T) {
+	repository := &stubRepository{
+		getByIDFn: func(_ context.Context, id int64) (Task, error) {
+			return Task{
+				ID:          id,
+				Title:       "Review code",
+				Description: "Check the API tutorial",
+				Status:      StatusTodo,
+				CreatedAt:   time.Date(2026, 6, 7, 1, 2, 3, 0, time.UTC),
+				UpdatedAt:   time.Date(2026, 6, 7, 1, 2, 3, 0, time.UTC),
+			}, nil
+		},
+		updateFn: func(_ context.Context, value Task) (Task, error) {
+			t.Fatalf("repository.Update should not be called for invalid input, got %+v", value)
+			return Task{}, nil
+		},
+	}
+	service := newService(repository, time.Now)
+	invalidStatus := Status("blocked")
+
+	_, err := service.Update(context.Background(), 1, UpdateInput{Status: &invalidStatus})
+
+	if !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask, got %v", err)
+	}
+}
+
+type stubRepository struct {
+	listFn    func(ctx context.Context, filter Filter) ([]Task, error)
+	getByIDFn func(ctx context.Context, id int64) (Task, error)
+	createFn  func(ctx context.Context, value Task) (Task, error)
+	updateFn  func(ctx context.Context, value Task) (Task, error)
+	deleteFn  func(ctx context.Context, id int64) error
+}
+
+func (s *stubRepository) List(ctx context.Context, filter Filter) ([]Task, error) {
+	if s.listFn == nil {
+		return nil, nil
+	}
+	return s.listFn(ctx, filter)
+}
+
+func (s *stubRepository) GetByID(ctx context.Context, id int64) (Task, error) {
+	if s.getByIDFn == nil {
+		return Task{}, nil
+	}
+	return s.getByIDFn(ctx, id)
+}
+
+func (s *stubRepository) Create(ctx context.Context, value Task) (Task, error) {
+	if s.createFn == nil {
+		return value, nil
+	}
+	return s.createFn(ctx, value)
+}
+
+func (s *stubRepository) Update(ctx context.Context, value Task) (Task, error) {
+	if s.updateFn == nil {
+		return value, nil
+	}
+	return s.updateFn(ctx, value)
+}
+
+func (s *stubRepository) Delete(ctx context.Context, id int64) error {
+	if s.deleteFn == nil {
+		return nil
+	}
+	return s.deleteFn(ctx, id)
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: internal/api/handler_test.go</summary>
+
+```go
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/miura/go-rest-api/internal/task"
+)
+
+func TestCreateTask_UnknownField_ReturnsBadRequest(t *testing.T) {
+	handler := &Handler{taskService: stubTaskService{}}
+	body := bytes.NewBufferString(`{"title":"Write tests","unexpected":"field"}`)
+	request := httptest.NewRequest(http.MethodPost, "/tasks", body)
+	recorder := httptest.NewRecorder()
+	ginContext := newTestContext(recorder, request)
+
+	handler.createTask(ginContext)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+}
+
+func TestListTasks_ValidQuery_ReturnsTasks(t *testing.T) {
+	now := time.Date(2026, 6, 7, 1, 2, 3, 0, time.UTC)
+	service := stubTaskService{
+		listFn: func(_ context.Context, filter task.Filter) ([]task.Task, error) {
+			if filter.Status == nil || *filter.Status != task.StatusDoing {
+				t.Fatalf("expected status filter %q, got %+v", task.StatusDoing, filter.Status)
+			}
+			return []task.Task{
+				{
+					ID:          7,
+					Title:       "Ship tutorial",
+					Description: "Explain the Go API structure",
+					Status:      task.StatusDoing,
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				},
+			}, nil
+		},
+	}
+	handler := &Handler{taskService: service}
+	request := httptest.NewRequest(http.MethodGet, "/tasks?status=doing&limit=10", nil)
+	recorder := httptest.NewRecorder()
+	ginContext := newTestContext(recorder, request)
+
+	handler.listTasks(ginContext)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+
+	var payload struct {
+		Tasks []task.Task `json:"tasks"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(payload.Tasks) != 1 {
+		t.Fatalf("expected 1 task, got %d", len(payload.Tasks))
+	}
+	if payload.Tasks[0].ID != 7 {
+		t.Fatalf("expected task ID 7, got %d", payload.Tasks[0].ID)
+	}
+}
+
+func newTestContext(recorder *httptest.ResponseRecorder, request *http.Request) *gin.Context {
+	ginContext, _ := gin.CreateTestContext(recorder)
+	ginContext.Request = request
+	return ginContext
+}
+
+type stubTaskService struct {
+	listFn   func(ctx context.Context, filter task.Filter) ([]task.Task, error)
+	getFn    func(ctx context.Context, id int64) (task.Task, error)
+	createFn func(ctx context.Context, input task.CreateInput) (task.Task, error)
+	updateFn func(ctx context.Context, id int64, input task.UpdateInput) (task.Task, error)
+	deleteFn func(ctx context.Context, id int64) error
+}
+
+func (s stubTaskService) List(ctx context.Context, filter task.Filter) ([]task.Task, error) {
+	if s.listFn == nil {
+		return nil, nil
+	}
+	return s.listFn(ctx, filter)
+}
+
+func (s stubTaskService) Get(ctx context.Context, id int64) (task.Task, error) {
+	if s.getFn == nil {
+		return task.Task{}, nil
+	}
+	return s.getFn(ctx, id)
+}
+
+func (s stubTaskService) Create(ctx context.Context, input task.CreateInput) (task.Task, error) {
+	if s.createFn == nil {
+		return task.Task{}, nil
+	}
+	return s.createFn(ctx, input)
+}
+
+func (s stubTaskService) Update(ctx context.Context, id int64, input task.UpdateInput) (task.Task, error) {
+	if s.updateFn == nil {
+		return task.Task{}, nil
+	}
+	return s.updateFn(ctx, id, input)
+}
+
+func (s stubTaskService) Delete(ctx context.Context, id int64) error {
+	if s.deleteFn == nil {
+		return nil
+	}
+	return s.deleteFn(ctx, id)
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: internal/api/handler.go</summary>
+
+```go
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/miura/go-rest-api/internal/task"
+)
+
+type Handler struct {
+	taskService task.Service
+}
+
+func (h *Handler) healthz(c *gin.Context) {
+	writeJSON(c, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) listTasks(c *gin.Context) {
+	filter, err := readFilter(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+
+	tasks, err := h.taskService.List(c.Request.Context(), filter)
+	if err != nil {
+		handleTaskError(c, err)
+		return
+	}
+
+	writeJSON(c, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func (h *Handler) getTask(c *gin.Context) {
+	id, err := parseTaskID(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	currentTask, err := h.taskService.Get(c.Request.Context(), id)
+	if err != nil {
+		handleTaskError(c, err)
+		return
+	}
+
+	writeJSON(c, http.StatusOK, currentTask)
+}
+
+func (h *Handler) createTask(c *gin.Context) {
+	var input task.CreateInput
+	if err := decodeJSON(c, &input); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	createdTask, err := h.taskService.Create(c.Request.Context(), input)
+	if err != nil {
+		handleTaskError(c, err)
+		return
+	}
+
+	writeJSON(c, http.StatusCreated, createdTask)
+}
+
+func (h *Handler) updateTask(c *gin.Context) {
+	id, err := parseTaskID(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	var input task.UpdateInput
+	if err := decodeJSON(c, &input); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	updatedTask, err := h.taskService.Update(c.Request.Context(), id, input)
+	if err != nil {
+		handleTaskError(c, err)
+		return
+	}
+
+	writeJSON(c, http.StatusOK, updatedTask)
+}
+
+func (h *Handler) deleteTask(c *gin.Context) {
+	id, err := parseTaskID(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	if err := h.taskService.Delete(c.Request.Context(), id); err != nil {
+		handleTaskError(c, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+func handleTaskError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, task.ErrInvalidTask):
+		writeError(c, http.StatusBadRequest, "invalid_task", err.Error())
+	case errors.Is(err, task.ErrTaskNotFound):
+		writeError(c, http.StatusNotFound, "task_not_found", err.Error())
+	default:
+		writeError(c, http.StatusInternalServerError, "internal_server_error", "internal server error")
+	}
+}
+
+func readFilter(c *gin.Context) (task.Filter, error) {
+	query := c.Request.URL.Query()
+	filter := task.Filter{}
+
+	if rawStatus := query.Get("status"); rawStatus != "" {
+		status := task.Status(rawStatus)
+		if err := status.Validate(); err != nil {
+			return task.Filter{}, err
+		}
+		filter.Status = &status
+	}
+
+	if rawLimit := query.Get("limit"); rawLimit != "" {
+		limit, err := strconv.Atoi(rawLimit)
+		if err != nil {
+			return task.Filter{}, fmt.Errorf("limit must be an integer: %w", err)
+		}
+		filter.Limit = limit
+	}
+
+	return filter, nil
+}
+
+func parseTaskID(c *gin.Context) (int64, error) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("path parameter id must be an integer: %w", err)
+	}
+
+	return id, nil
+}
+
+func decodeJSON(c *gin.Context, destination any) error {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+
+	if err := decoder.Decode(&struct{}{}); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("request body must contain a single JSON object: %w", err)
+	}
+
+	return errors.New("request body must contain a single JSON object")
+}
+
+func writeJSON(c *gin.Context, statusCode int, payload any) {
+	c.JSON(statusCode, payload)
+}
+
+func writeError(c *gin.Context, statusCode int, code, message string) {
+	writeJSON(c, statusCode, map[string]any{
+		"error": map[string]string{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+```
+
+</details>
+
 ### 6-5. イテレーション 4: router と middleware を最小限で通す
 
 ここでは大きなテストはまだ増やさず、必要最小限で実装します。
@@ -1038,6 +1775,126 @@ func TestListTasks_ValidQuery_ReturnsTasks(t *testing.T)
 
 - [internal/api/router.go](../reference/complete-app/internal/api/router.go)
 - [internal/api/middleware.go](../reference/complete-app/internal/api/middleware.go)
+
+<details>
+<summary>回答例: internal/api/router.go</summary>
+
+```go
+package api
+
+import (
+	"log/slog"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/miura/go-rest-api/internal/task"
+)
+
+type RouterDependencies struct {
+	Logger      *slog.Logger
+	TaskService task.Service
+}
+
+func NewRouter(dependencies RouterDependencies) *gin.Engine {
+	handler := &Handler{
+		taskService: dependencies.TaskService,
+	}
+
+	router := gin.New()
+	router.Use(withRequestID())
+	router.Use(withLogging(dependencies.Logger))
+	router.Use(withRecover(dependencies.Logger))
+
+	router.GET("/healthz", handler.healthz)
+	router.GET("/tasks", handler.listTasks)
+	router.GET("/tasks/:id", handler.getTask)
+	router.POST("/tasks", handler.createTask)
+	router.PATCH("/tasks/:id", handler.updateTask)
+	router.DELETE("/tasks/:id", handler.deleteTask)
+
+	return router
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: internal/api/middleware.go</summary>
+
+```go
+package api
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+const requestIDContextKey = "requestID"
+
+var requestCounter atomic.Uint64
+
+func withRequestID() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		requestID := fmt.Sprintf("req-%06d", requestCounter.Add(1))
+		c.Set(requestIDContextKey, requestID)
+		c.Header("X-Request-ID", requestID)
+		c.Next()
+	}
+}
+
+func withLogging(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		startedAt := time.Now()
+		c.Next()
+
+		logger.InfoContext(
+			c.Request.Context(),
+			"request completed",
+			"request_id", requestIDFromContext(c),
+			"method", c.Request.Method,
+			"path", c.Request.URL.Path,
+			"status", c.Writer.Status(),
+			"duration", time.Since(startedAt).String(),
+		)
+	}
+}
+
+func withRecover(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logger.ErrorContext(
+					c.Request.Context(),
+					"request panicked",
+					"request_id", requestIDFromContext(c),
+					"panic", recovered,
+					"panic_type", fmt.Sprintf("%T", recovered),
+				)
+				writeError(c, http.StatusInternalServerError, "internal_server_error", "internal server error")
+				c.Abort()
+			}
+		}()
+		c.Next()
+	}
+}
+
+func requestIDFromContext(c *gin.Context) string {
+	rawRequestID, ok := c.Get(requestIDContextKey)
+	if !ok {
+		return ""
+	}
+
+	requestID, _ := rawRequestID.(string)
+	return requestID
+}
+```
+
+</details>
 
 ### 6-6. イテレーション 5: SQLite をつなぐ前に IT を書く
 
@@ -1080,6 +1937,496 @@ repository も DB 初期化もまだ無いからです。
 
 - [internal/store/sqlite/task_repository.go](../reference/complete-app/internal/store/sqlite/task_repository.go)
 - [internal/api/api_integration_test.go](../reference/complete-app/internal/api/api_integration_test.go)
+
+<details>
+<summary>回答例: internal/store/sqlite/task_repository.go</summary>
+
+```go
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/miura/go-rest-api/internal/task"
+)
+
+type Repository struct {
+	db *sql.DB
+}
+
+func Open(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+
+	db.SetMaxOpenConns(1)
+
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	return db, nil
+}
+
+func Migrate(ctx context.Context, db *sql.DB) error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+`
+
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("create tasks table: %w", err)
+	}
+
+	return nil
+}
+
+func NewRepository(db *sql.DB) *Repository {
+	return &Repository{db: db}
+}
+
+func (r *Repository) List(ctx context.Context, filter task.Filter) ([]task.Task, error) {
+	normalizedFilter := filter.Normalize()
+
+	query := `
+SELECT id, title, description, status, created_at, updated_at
+FROM tasks
+`
+	args := make([]any, 0, 2)
+
+	if normalizedFilter.Status != nil {
+		query += "WHERE status = ?\n"
+		args = append(args, string(*normalizedFilter.Status))
+	}
+
+	query += "ORDER BY id DESC\nLIMIT ?"
+	args = append(args, normalizedFilter.Limit)
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var tasks []task.Task
+	for rows.Next() {
+		currentTask, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, currentTask)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tasks: %w", err)
+	}
+
+	return tasks, nil
+}
+
+func (r *Repository) GetByID(ctx context.Context, id int64) (task.Task, error) {
+	const query = `
+SELECT id, title, description, status, created_at, updated_at
+FROM tasks
+WHERE id = ?
+`
+
+	row := r.db.QueryRowContext(ctx, query, id)
+	currentTask, err := scanTask(row)
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	return currentTask, nil
+}
+
+func (r *Repository) Create(ctx context.Context, value task.Task) (task.Task, error) {
+	const query = `
+INSERT INTO tasks (title, description, status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?)
+`
+
+	result, err := r.db.ExecContext(
+		ctx,
+		query,
+		value.Title,
+		value.Description,
+		string(value.Status),
+		formatTime(value.CreatedAt),
+		formatTime(value.UpdatedAt),
+	)
+	if err != nil {
+		return task.Task{}, fmt.Errorf("insert task: %w", err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return task.Task{}, fmt.Errorf("get last insert id: %w", err)
+	}
+
+	value.ID = id
+	return value, nil
+}
+
+func (r *Repository) Update(ctx context.Context, value task.Task) (task.Task, error) {
+	const query = `
+UPDATE tasks
+SET title = ?, description = ?, status = ?, updated_at = ?
+WHERE id = ?
+`
+
+	result, err := r.db.ExecContext(
+		ctx,
+		query,
+		value.Title,
+		value.Description,
+		string(value.Status),
+		formatTime(value.UpdatedAt),
+		value.ID,
+	)
+	if err != nil {
+		return task.Task{}, fmt.Errorf("update task: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return task.Task{}, fmt.Errorf("count updated rows: %w", err)
+	}
+
+	if rowsAffected == 0 {
+		return task.Task{}, task.ErrTaskNotFound
+	}
+
+	return value, nil
+}
+
+func (r *Repository) Delete(ctx context.Context, id int64) error {
+	const query = `
+DELETE FROM tasks
+WHERE id = ?
+`
+
+	result, err := r.db.ExecContext(ctx, query, id)
+	if err != nil {
+		return fmt.Errorf("delete task: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count deleted rows: %w", err)
+	}
+
+	if rowsAffected == 0 {
+		return task.ErrTaskNotFound
+	}
+
+	return nil
+}
+
+type scannable interface {
+	Scan(dest ...any) error
+}
+
+func scanTask(scanner scannable) (task.Task, error) {
+	var currentTask task.Task
+	var createdAt string
+	var updatedAt string
+
+	err := scanner.Scan(
+		&currentTask.ID,
+		&currentTask.Title,
+		&currentTask.Description,
+		&currentTask.Status,
+		&createdAt,
+		&updatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return task.Task{}, task.ErrTaskNotFound
+		}
+		return task.Task{}, fmt.Errorf("scan task: %w", err)
+	}
+
+	parsedCreatedAt, err := parseTime(createdAt)
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	parsedUpdatedAt, err := parseTime(updatedAt)
+	if err != nil {
+		return task.Task{}, err
+	}
+
+	currentTask.CreatedAt = parsedCreatedAt
+	currentTask.UpdatedAt = parsedUpdatedAt
+
+	return currentTask, nil
+}
+
+func formatTime(value time.Time) string {
+	return value.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(value string) (time.Time, error) {
+	parsedTime, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse stored time %q: %w", value, err)
+	}
+
+	return parsedTime, nil
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: internal/api/api_integration_test.go</summary>
+
+```go
+//go:build integration
+
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/miura/go-rest-api/internal/api"
+	"github.com/miura/go-rest-api/internal/store/sqlite"
+	"github.com/miura/go-rest-api/internal/task"
+)
+
+func TestTaskLifecycle_SQLiteBackedAPI_WorksEndToEnd(t *testing.T) {
+	router := newIntegrationRouter(t)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	createdTask := createTaskThroughAPI(t, server.URL, map[string]string{
+		"title":       "Learn Go",
+		"description": "Build a REST API with SQLite",
+	})
+
+	updatedTask := updateTaskThroughAPI(t, server.URL, createdTask.ID, map[string]string{
+		"status": "done",
+	})
+	listedTasks := listTasksThroughAPI(t, server.URL, "?status=done&limit=5")
+	getResponse := getTaskThroughAPI(t, server.URL, createdTask.ID)
+	deleteTaskThroughAPI(t, server.URL, createdTask.ID)
+	finalStatusCode := getTaskStatusCode(t, server.URL, createdTask.ID)
+
+	if updatedTask.Status != task.StatusDone {
+		t.Fatalf("expected status %q, got %q", task.StatusDone, updatedTask.Status)
+	}
+	if len(listedTasks) != 1 {
+		t.Fatalf("expected 1 listed task, got %d", len(listedTasks))
+	}
+	if listedTasks[0].ID != createdTask.ID {
+		t.Fatalf("expected listed task ID %d, got %d", createdTask.ID, listedTasks[0].ID)
+	}
+	if getResponse.ID != createdTask.ID {
+		t.Fatalf("expected fetched task ID %d, got %d", createdTask.ID, getResponse.ID)
+	}
+	if finalStatusCode != http.StatusNotFound {
+		t.Fatalf("expected status 404 after delete, got %d", finalStatusCode)
+	}
+}
+
+func newIntegrationRouter(t *testing.T) http.Handler {
+	t.Helper()
+
+	db := newSQLiteDatabase(t)
+	repository := sqlite.NewRepository(db)
+	service := task.NewService(repository)
+	logger := slog.New(slog.NewTextHandler(ioDiscard{}, nil))
+
+	return api.NewRouter(api.RouterDependencies{
+		Logger:      logger,
+		TaskService: service,
+	})
+}
+
+func newSQLiteDatabase(t *testing.T) *sql.DB {
+	t.Helper()
+
+	dbPath := filepath.Join(t.TempDir(), "integration.db")
+	db, err := sqlite.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite database: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	if err := sqlite.Migrate(context.Background(), db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	return db
+}
+
+func createTaskThroughAPI(t *testing.T, serverURL string, payload map[string]string) task.Task {
+	t.Helper()
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	response, err := http.Post(serverURL+"/tasks", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("create task through API: %v", err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("expected status 201, got %d", response.StatusCode)
+	}
+
+	var createdTask task.Task
+	if err := json.NewDecoder(response.Body).Decode(&createdTask); err != nil {
+		t.Fatalf("decode created task: %v", err)
+	}
+
+	return createdTask
+}
+
+func updateTaskThroughAPI(t *testing.T, serverURL string, taskID int64, payload map[string]string) task.Task {
+	t.Helper()
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	request, err := http.NewRequest(http.MethodPatch, fmt.Sprintf("%s/tasks/%d", serverURL, taskID), bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("build update request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("update task through API: %v", err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", response.StatusCode)
+	}
+
+	var updatedTask task.Task
+	if err := json.NewDecoder(response.Body).Decode(&updatedTask); err != nil {
+		t.Fatalf("decode updated task: %v", err)
+	}
+
+	return updatedTask
+}
+
+func listTasksThroughAPI(t *testing.T, serverURL, query string) []task.Task {
+	t.Helper()
+
+	response, err := http.Get(serverURL + "/tasks" + query)
+	if err != nil {
+		t.Fatalf("list tasks through API: %v", err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", response.StatusCode)
+	}
+
+	var payload struct {
+		Tasks []task.Task `json:"tasks"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+
+	return payload.Tasks
+}
+
+func getTaskThroughAPI(t *testing.T, serverURL string, taskID int64) task.Task {
+	t.Helper()
+
+	response, err := http.Get(fmt.Sprintf("%s/tasks/%d", serverURL, taskID))
+	if err != nil {
+		t.Fatalf("get task through API: %v", err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", response.StatusCode)
+	}
+
+	var currentTask task.Task
+	if err := json.NewDecoder(response.Body).Decode(&currentTask); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+
+	return currentTask
+}
+
+func deleteTaskThroughAPI(t *testing.T, serverURL string, taskID int64) {
+	t.Helper()
+
+	request, err := http.NewRequest(http.MethodDelete, fmt.Sprintf("%s/tasks/%d", serverURL, taskID), nil)
+	if err != nil {
+		t.Fatalf("build delete request: %v", err)
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("delete task through API: %v", err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected status 204, got %d", response.StatusCode)
+	}
+}
+
+func getTaskStatusCode(t *testing.T, serverURL string, taskID int64) int {
+	t.Helper()
+
+	response, err := http.Get(fmt.Sprintf("%s/tasks/%d", serverURL, taskID))
+	if err != nil {
+		t.Fatalf("get task status code through API: %v", err)
+	}
+	defer response.Body.Close()
+
+	return response.StatusCode
+}
+
+type ioDiscard struct{}
+
+func (ioDiscard) Write(p []byte) (int, error) {
+	return len(p), nil
+}
+```
+
+</details>
 
 ### 6-7. イテレーション 6: 更新と削除を IT で広げる
 
@@ -1138,6 +2485,189 @@ repository も DB 初期化もまだ無いからです。
 
 - [internal/config/config.go](../reference/complete-app/internal/config/config.go)
 - [cmd/api/main.go](../reference/complete-app/cmd/api/main.go)
+
+<details>
+<summary>回答例: internal/config/config.go</summary>
+
+```go
+package config
+
+import (
+	"fmt"
+	"os"
+	"time"
+)
+
+type Config struct {
+	Addr            string
+	DBPath          string
+	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	ShutdownTimeout time.Duration
+}
+
+func Load() (Config, error) {
+	readTimeout, err := durationEnv("APP_READ_TIMEOUT", 5*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+
+	writeTimeout, err := durationEnv("APP_WRITE_TIMEOUT", 10*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+
+	shutdownTimeout, err := durationEnv("APP_SHUTDOWN_TIMEOUT", 5*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+
+	return Config{
+		Addr:            stringEnv("APP_ADDR", ":8080"),
+		DBPath:          stringEnv("APP_DB_PATH", "var/app.db"),
+		ReadTimeout:     readTimeout,
+		WriteTimeout:    writeTimeout,
+		ShutdownTimeout: shutdownTimeout,
+	}, nil
+}
+
+func stringEnv(key, fallback string) string {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+
+	return value
+}
+
+func durationEnv(key string, fallback time.Duration) (time.Duration, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback, nil
+	}
+
+	value, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid duration: %w", key, err)
+	}
+
+	return value, nil
+}
+```
+
+</details>
+
+<details>
+<summary>回答例: cmd/api/main.go</summary>
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/miura/go-rest-api/internal/api"
+	"github.com/miura/go-rest-api/internal/config"
+	"github.com/miura/go-rest-api/internal/store/sqlite"
+	"github.com/miura/go-rest-api/internal/task"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("application stopped with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	if err := ensureDirectory(cfg.DBPath); err != nil {
+		return fmt.Errorf("prepare database directory: %w", err)
+	}
+
+	db, err := sqlite.Open(cfg.DBPath)
+	if err != nil {
+		return fmt.Errorf("open sqlite database: %w", err)
+	}
+	defer db.Close()
+
+	migrationCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+
+	if err := sqlite.Migrate(migrationCtx, db); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+
+	taskService := task.NewService(sqlite.NewRepository(db))
+	handler := api.NewRouter(api.RouterDependencies{
+		Logger:      logger,
+		TaskService: taskService,
+	})
+
+	server := &http.Server{
+		Addr:         cfg.Addr,
+		Handler:      handler,
+		ReadTimeout:  cfg.ReadTimeout,
+		WriteTimeout: cfg.WriteTimeout,
+		IdleTimeout:  30 * time.Second,
+	}
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		logger.Info("starting api server", "addr", cfg.Addr, "db_path", cfg.DBPath)
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	select {
+	case err := <-serverErrors:
+		if err == nil || errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("listen and serve: %w", err)
+	case <-signalCtx.Done():
+		logger.Info("shutdown signal received")
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer shutdownCancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown server: %w", err)
+	}
+
+	return nil
+}
+
+func ensureDirectory(dbPath string) error {
+	dir := filepath.Dir(dbPath)
+	if dir == "." {
+		return nil
+	}
+
+	return os.MkdirAll(dir, 0o755)
+}
+```
+
+</details>
 
 ## 7. まずどこに何を書くか
 
@@ -1269,7 +2799,7 @@ Go は並行処理が書きやすいですが、最初の CRUD 学習では増�
 ## 12. 一般的な Go バックエンドの作法
 
 - `main` は薄くする
-- 標準ライブラリで済むならまず標準ライブラリ
+- `標準ライブラリ` と Gin の使い分けは要件次第
 - interface は producer 側ではなく consumer 側に置く
 - `context.Context` は第一引数で渡す
 - JSON decode 時は `DisallowUnknownFields` を検討する

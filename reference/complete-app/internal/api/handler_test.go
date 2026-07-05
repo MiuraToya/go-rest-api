@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/miuratouya/go-rest-api/internal/task"
 )
 
@@ -20,9 +22,10 @@ func TestCreateTask_UnknownField_ReturnsBadRequest(t *testing.T) {
 	body := bytes.NewBufferString(`{"title":"Write tests","unexpected":"field"}`)
 	request := httptest.NewRequest(http.MethodPost, "/tasks", body)
 	recorder := httptest.NewRecorder()
+	ginContext := newTestContext(recorder, request)
 
 	// Act
-	handler.createTask(recorder, request)
+	handler.createTask(ginContext)
 
 	// Assert
 	if recorder.Code != http.StatusBadRequest {
@@ -55,9 +58,10 @@ func TestListTasks_ValidQuery_ReturnsTasks(t *testing.T) {
 	handler := &Handler{taskService: service}
 	request := httptest.NewRequest(http.MethodGet, "/tasks?status=doing&limit=10", nil)
 	recorder := httptest.NewRecorder()
+	ginContext := newTestContext(recorder, request)
 
 	// Act
-	handler.listTasks(recorder, request)
+	handler.listTasks(ginContext)
 
 	// Assert
 	if recorder.Code != http.StatusOK {
@@ -76,6 +80,12 @@ func TestListTasks_ValidQuery_ReturnsTasks(t *testing.T) {
 	if payload.Tasks[0].ID != 7 {
 		t.Fatalf("expected task ID 7, got %d", payload.Tasks[0].ID)
 	}
+}
+
+func newTestContext(recorder *httptest.ResponseRecorder, request *http.Request) *gin.Context {
+	ginContext, _ := gin.CreateTestContext(recorder)
+	ginContext.Request = request
+	return ginContext
 }
 
 type stubTaskService struct {

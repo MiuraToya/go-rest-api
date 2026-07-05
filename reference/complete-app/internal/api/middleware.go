@@ -1,80 +1,70 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
-type contextKey string
-
-const requestIDContextKey contextKey = "requestID"
+const requestIDContextKey = "requestID"
 
 var requestCounter atomic.Uint64
 
-func withRequestID(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func withRequestID() gin.HandlerFunc {
+	return func(c *gin.Context) {
 		requestID := fmt.Sprintf("req-%06d", requestCounter.Add(1))
-		ctx := context.WithValue(r.Context(), requestIDContextKey, requestID)
-		w.Header().Set("X-Request-ID", requestID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+		c.Set(requestIDContextKey, requestID)
+		c.Header("X-Request-ID", requestID)
+		c.Next()
+	}
 }
 
-func withLogging(next http.Handler, logger *slog.Logger) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func withLogging(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
 		startedAt := time.Now()
-		recorder := &responseRecorder{
-			ResponseWriter: w,
-			statusCode:     http.StatusOK,
-		}
-
-		next.ServeHTTP(recorder, r)
+		c.Next()
 
 		logger.InfoContext(
-			r.Context(),
+			c.Request.Context(),
 			"request completed",
-			"request_id", requestIDFromContext(r.Context()),
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", recorder.statusCode,
+			"request_id", requestIDFromContext(c),
+			"method", c.Request.Method,
+			"path", c.Request.URL.Path,
+			"status", c.Writer.Status(),
 			"duration", time.Since(startedAt).String(),
 		)
-	})
+	}
 }
 
-func withRecover(next http.Handler, logger *slog.Logger) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func withRecover(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				logger.ErrorContext(
-					r.Context(),
+					c.Request.Context(),
 					"request panicked",
-					"request_id", requestIDFromContext(r.Context()),
+					"request_id", requestIDFromContext(c),
 					"panic", recovered,
+					"panic_type", fmt.Sprintf("%T", recovered),
 				)
-				writeError(w, http.StatusInternalServerError, "internal_server_error", "internal server error")
+				writeError(c, http.StatusInternalServerError, "internal_server_error", "internal server error")
+				c.Abort()
 			}
 		}()
-
-		next.ServeHTTP(w, r)
-	})
+		c.Next()
+	}
 }
 
-func requestIDFromContext(ctx context.Context) string {
-	requestID, _ := ctx.Value(requestIDContextKey).(string)
+func requestIDFromContext(c *gin.Context) string {
+	rawRequestID, ok := c.Get(requestIDContextKey)
+	if !ok {
+		return ""
+	}
+
+	requestID, _ := rawRequestID.(string)
 	return requestID
-}
-
-type responseRecorder struct {
-	http.ResponseWriter
-	statusCode int
-}
-
-func (r *responseRecorder) WriteHeader(statusCode int) {
-	r.statusCode = statusCode
-	r.ResponseWriter.WriteHeader(statusCode)
 }

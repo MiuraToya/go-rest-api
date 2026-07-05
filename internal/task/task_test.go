@@ -1,45 +1,70 @@
 package task
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
 
 func TestNewTask_CreateInput_ReturnsNormalizedTodoTask(t *testing.T) {
-	// Arrange
-	input := CreateInput{
+	fixedNow := time.Date(2026, 6, 7, 1, 2, 3, 0, time.FixedZone("JST", 9*60*60))
+
+	task := newTask(CreateInput{
 		Title:       "  Write Go tutorial  ",
 		Description: "  Cover structs and interfaces  ",
-	}
-	var JST = time.FixedZone("JST", 9*60*60)
-	fixedZone := time.Date(2026, 7, 3, 14, 30, 5, 0, JST)
+	}, fixedNow)
 
-	wantTitle := "Write Go tutorial"
-	wantDescription := "Cover structs and interfaces"
-	wantStatus := StatusTodo
-	wantID := 0
-	wantCreatedAt := time.Date(2026, 7, 3, 14, 30, 5, 0, JST)
+	expectedTime := fixedNow.UTC()
+	if task.ID != 0 {
+		t.Fatalf("expected zero ID before persistence, got %d", task.ID)
+	}
+	if task.Title != "Write Go tutorial" {
+		t.Fatalf("expected trimmed title, got %q", task.Title)
+	}
+	if task.Description != "Cover structs and interfaces" {
+		t.Fatalf("expected trimmed description, got %q", task.Description)
+	}
+	if task.Status != StatusTodo {
+		t.Fatalf("expected default status %q, got %q", StatusTodo, task.Status)
+	}
+	if !task.CreatedAt.Equal(expectedTime) {
+		t.Fatalf("expected CreatedAt %v, got %v", expectedTime, task.CreatedAt)
+	}
+	if !task.UpdatedAt.Equal(expectedTime) {
+		t.Fatalf("expected UpdatedAt %v, got %v", expectedTime, task.UpdatedAt)
+	}
+}
 
-	// Act
-	task := NewTask(input, fixedZone)
+func TestTaskValidate_EmptyTitle_ReturnsInvalidTask(t *testing.T) {
+	task := Task{
+		Title:       "  ",
+		Description: "Cover structs and interfaces",
+		Status:      StatusTodo,
+	}
 
-	// Assert
-	if task.Title != wantTitle {
-		t.Fatalf("タイトルがトリムされていません: want=%q, got=%q", wantTitle, task.Title)
+	err := task.Validate()
+
+	if !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask, got %v", err)
 	}
-	if task.Description != wantDescription {
-		t.Fatalf("説明が正しくありません: want=%q, got=%q", wantDescription, task.Description)
+}
+
+func TestStatusValidate_UnknownStatus_ReturnsInvalidTask(t *testing.T) {
+	status := Status("blocked")
+
+	err := status.Validate()
+
+	if !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("expected ErrInvalidTask, got %v", err)
 	}
-	if task.ID != wantID {
-		t.Fatalf("IDが0になっていません: want=%q, got=%d", wantID, task.ID)
-	}
-	if task.Status != wantStatus {
-		t.Fatalf("ステータスがTODOになっていません: want=%q, got=%q", wantStatus, task.Status)
-	}
-	if !task.CreatedAt.Equal(wantCreatedAt) {
-		t.Fatalf("作成日時が指定した日時になっていません: want=%q, got=%q", wantCreatedAt, task.CreatedAt)
-	}
-	if !task.UpdatedAt.Equal(wantCreatedAt) {
-		t.Fatalf("更新日時が指定した日時になっていません: want=%q, got=%q", wantCreatedAt, task.CreatedAt)
+}
+
+func TestFilterNormalize_EmptyLimit_UsesDefaultLimit(t *testing.T) {
+	filter := Filter{}
+
+	normalized := filter.Normalize()
+
+	if normalized.Limit != 20 {
+		t.Fatalf("expected default limit 20, got %d", normalized.Limit)
 	}
 }

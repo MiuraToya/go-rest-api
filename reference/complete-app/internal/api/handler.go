@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/miuratouya/go-rest-api/internal/task"
 )
 
@@ -15,108 +17,108 @@ type Handler struct {
 	taskService task.Service
 }
 
-func (h *Handler) healthz(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+func (h *Handler) healthz(c *gin.Context) {
+	writeJSON(c, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (h *Handler) listTasks(w http.ResponseWriter, r *http.Request) {
-	filter, err := readFilter(r)
+func (h *Handler) listTasks(c *gin.Context) {
+	filter, err := readFilter(c)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		writeError(c, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 
-	tasks, err := h.taskService.List(r.Context(), filter)
+	tasks, err := h.taskService.List(c.Request.Context(), filter)
 	if err != nil {
-		handleTaskError(w, err)
+		handleTaskError(c, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+	writeJSON(c, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
-func (h *Handler) getTask(w http.ResponseWriter, r *http.Request) {
-	id, err := parseTaskID(r)
+func (h *Handler) getTask(c *gin.Context) {
+	id, err := parseTaskID(c)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		writeError(c, http.StatusBadRequest, "invalid_id", err.Error())
 		return
 	}
 
-	currentTask, err := h.taskService.Get(r.Context(), id)
+	currentTask, err := h.taskService.Get(c.Request.Context(), id)
 	if err != nil {
-		handleTaskError(w, err)
+		handleTaskError(c, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, currentTask)
+	writeJSON(c, http.StatusOK, currentTask)
 }
 
-func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createTask(c *gin.Context) {
 	var input task.CreateInput
-	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if err := decodeJSON(c, &input); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 
-	createdTask, err := h.taskService.Create(r.Context(), input)
+	createdTask, err := h.taskService.Create(c.Request.Context(), input)
 	if err != nil {
-		handleTaskError(w, err)
+		handleTaskError(c, err)
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, createdTask)
+	writeJSON(c, http.StatusCreated, createdTask)
 }
 
-func (h *Handler) updateTask(w http.ResponseWriter, r *http.Request) {
-	id, err := parseTaskID(r)
+func (h *Handler) updateTask(c *gin.Context) {
+	id, err := parseTaskID(c)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		writeError(c, http.StatusBadRequest, "invalid_id", err.Error())
 		return
 	}
 
 	var input task.UpdateInput
-	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if err := decodeJSON(c, &input); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 
-	updatedTask, err := h.taskService.Update(r.Context(), id, input)
+	updatedTask, err := h.taskService.Update(c.Request.Context(), id, input)
 	if err != nil {
-		handleTaskError(w, err)
+		handleTaskError(c, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, updatedTask)
+	writeJSON(c, http.StatusOK, updatedTask)
 }
 
-func (h *Handler) deleteTask(w http.ResponseWriter, r *http.Request) {
-	id, err := parseTaskID(r)
+func (h *Handler) deleteTask(c *gin.Context) {
+	id, err := parseTaskID(c)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		writeError(c, http.StatusBadRequest, "invalid_id", err.Error())
 		return
 	}
 
-	if err := h.taskService.Delete(r.Context(), id); err != nil {
-		handleTaskError(w, err)
+	if err := h.taskService.Delete(c.Request.Context(), id); err != nil {
+		handleTaskError(c, err)
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	c.Status(http.StatusNoContent)
 }
 
-func handleTaskError(w http.ResponseWriter, err error) {
+func handleTaskError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, task.ErrInvalidTask):
-		writeError(w, http.StatusBadRequest, "invalid_task", err.Error())
+		writeError(c, http.StatusBadRequest, "invalid_task", err.Error())
 	case errors.Is(err, task.ErrTaskNotFound):
-		writeError(w, http.StatusNotFound, "task_not_found", err.Error())
+		writeError(c, http.StatusNotFound, "task_not_found", err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_server_error", "internal server error")
+		writeError(c, http.StatusInternalServerError, "internal_server_error", "internal server error")
 	}
 }
 
-func readFilter(r *http.Request) (task.Filter, error) {
-	query := r.URL.Query()
+func readFilter(c *gin.Context) (task.Filter, error) {
+	query := c.Request.URL.Query()
 	filter := task.Filter{}
 
 	if rawStatus := query.Get("status"); rawStatus != "" {
@@ -138,8 +140,8 @@ func readFilter(r *http.Request) (task.Filter, error) {
 	return filter, nil
 }
 
-func parseTaskID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+func parseTaskID(c *gin.Context) (int64, error) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("path parameter id must be an integer: %w", err)
 	}
@@ -147,8 +149,8 @@ func parseTaskID(r *http.Request) (int64, error) {
 	return id, nil
 }
 
-func decodeJSON(r *http.Request, destination any) error {
-	decoder := json.NewDecoder(r.Body)
+func decodeJSON(c *gin.Context, destination any) error {
+	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(destination); err != nil {
@@ -165,17 +167,12 @@ func decodeJSON(r *http.Request, destination any) error {
 	return errors.New("request body must contain a single JSON object")
 }
 
-func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
-
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		http.Error(w, `{"error":{"code":"encode_error","message":"failed to encode response"}}`, http.StatusInternalServerError)
-	}
+func writeJSON(c *gin.Context, statusCode int, payload any) {
+	c.JSON(statusCode, payload)
 }
 
-func writeError(w http.ResponseWriter, statusCode int, code, message string) {
-	writeJSON(w, statusCode, map[string]any{
+func writeError(c *gin.Context, statusCode int, code, message string) {
+	writeJSON(c, statusCode, map[string]any{
 		"error": map[string]string{
 			"code":    code,
 			"message": message,

@@ -1,0 +1,13 @@
+{
+  "lsp": {
+    "gopls": {
+      "binary": {
+        "path": "/Users/miuratouya/Develop/Project/go-rest-api/.zed/gopls-wrapper.sh",
+        "arguments": []
+      },
+      "initialization_options": {
+        "buildFlags": ["-tags=integration"]
+      }
+    }
+  }
+}

@@ -2,7 +2,8 @@ package api
 
 import (
 	"log/slog"
-	"net/http"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/miuratouya/go-rest-api/internal/task"
 )
@@ -12,20 +13,22 @@ type RouterDependencies struct {
 	TaskService task.Service
 }
 
-func NewRouter(dependencies RouterDependencies) http.Handler {
+func NewRouter(dependencies RouterDependencies) *gin.Engine {
 	handler := &Handler{
 		taskService: dependencies.TaskService,
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", handler.healthz)
-	mux.HandleFunc("GET /tasks", handler.listTasks)
-	mux.HandleFunc("GET /tasks/{id}", handler.getTask)
-	mux.HandleFunc("POST /tasks", handler.createTask)
-	mux.HandleFunc("PATCH /tasks/{id}", handler.updateTask)
-	mux.HandleFunc("DELETE /tasks/{id}", handler.deleteTask)
+	router := gin.New()
+	router.Use(withRequestID())
+	router.Use(withLogging(dependencies.Logger))
+	router.Use(withRecover(dependencies.Logger))
 
-	withRequestID := withRequestID(mux)
-	withRecover := withRecover(withRequestID, dependencies.Logger)
-	return withLogging(withRecover, dependencies.Logger)
+	router.GET("/healthz", handler.healthz)
+	router.GET("/tasks", handler.listTasks)
+	router.GET("/tasks/:id", handler.getTask)
+	router.POST("/tasks", handler.createTask)
+	router.PATCH("/tasks/:id", handler.updateTask)
+	router.DELETE("/tasks/:id", handler.deleteTask)
+
+	return router
 }
